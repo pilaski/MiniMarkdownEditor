@@ -1,0 +1,18 @@
+# Xcode
+#
+# The project is generated from project.yml by XcodeGen and is not committed:
+# project.yml is the source of truth.
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+Generated/
+build/
+DerivedData/
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Package.resolved
+
+# macOS
+.DS_Store
