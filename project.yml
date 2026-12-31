@@ -88,7 +88,7 @@ targets:
         <<: *documentTypes
         CFBundleDisplayName: Mini Markdown Editor
         CFBundleShortVersionString: "0.1"
-        CFBundleVersion: "1"
+        CFBundleVersion: "2"
         CFBundleIconName: AppIcon
         # Its only use of encryption is the system's (HTTPS), which needs no
         # export declaration.
@@ -135,7 +135,7 @@ targets:
         <<: *documentTypes
         CFBundleDisplayName: Mini Markdown
         CFBundleShortVersionString: "0.1"
-        CFBundleVersion: "1"
+        CFBundleVersion: "2"
         CFBundleIconName: AppIcon
         # Its only use of encryption is the system's (HTTPS), which needs no
         # export declaration.
