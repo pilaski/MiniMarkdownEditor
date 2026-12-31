@@ -1,0 +1,50 @@
+NEW IN BUILD 2
+
+- One switch between Write (formatted) and Source (plain Markdown). iPad: at the top. iPhone: in the floating bar at the bottom.
+- A More menu (three dots) for Share, Find, text size and editor options.
+- iPad: Format (Aa) and Insert (+) at the top, Undo and Redo there while you type.
+- iPhone: Insert (+) in the floating bar, Undo at the top while you type.
+- Fixed: after typing, deleting, pasting or undoing in Write, the cursor was in the wrong place when you switched to Source.
+- The block editor is hidden.
+
+HOW TO TEST
+
+Please use a new document or a copy, not your only copy of a file.
+
+1. Tap Create Document. Type a few lines, with a heading (# Title), a list (- item) and **bold** text.
+Expected: the text is formatted as you type.
+
+2. iPad: type a word in Write, tap Source at the top and keep typing. Switch back to Write and type again. Repeat after deleting, pasting and undoing.
+Expected: the cursor stays exactly where you were typing.
+
+3. iPhone: type in Write, then hide the keyboard with the button above it.
+Expected: the floating bar comes back. While you type, it is hidden.
+
+4. iPhone: in a long document, scroll to the middle and switch between Write and Source.
+Expected: you see the same part of the text.
+
+5. In Write, use Insert (+) to add a Table, a Link and a Divider.
+Expected: each appears at the cursor. In Source, Insert is dimmed.
+
+6. While typing in Write, use Undo. On iPhone, touch and hold it to get Redo.
+Expected: each step is taken back, or done again.
+
+7. In Write, open More > Find and search for a word.
+Expected: the matches are found.
+
+8. In More, change the text size with Smaller and Larger, then tap the percentage.
+Expected: Write and Source both change size. The percentage goes back to 100 %.
+
+9. In Source, turn Line Numbers and Wrap Lines off and on in More.
+Expected: both change right away.
+
+10. In Write, set More > Show Markdown to At the Cursor, then to Whole Paragraph, and tap into formatted text each time.
+Expected: the Markdown characters show only at the cursor, or in the whole paragraph.
+
+11. Open a .md file from the Files app, change it, go back and open it again.
+Expected: your change is saved.
+
+12. Tap More > Share.
+Expected: the shared file ends in .md and has your latest text.
+
+If something is wrong, please send a screenshot and say which device you used and whether you were in Write or Source.

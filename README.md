@@ -30,3 +30,8 @@ xcodegen generate && open MiniMarkdownEditor.xcodeproj
 
 Schemes: `Mini Markdown Editor (iOS)` and `Mini Markdown Editor (macOS)`.
 `Samples/Showcase.md` covers most of what the engine renders.
+
+## Releases
+
+`CHANGELOG.md` has what changed in each build, `docs/testflight/` the text testers
+see in TestFlight, one file per build.
