@@ -80,6 +80,8 @@ targets:
         product: MarkdownCore
       - package: SwiftyMarkdownView
         product: MarkdownViewSwiftUI
+      - package: SwiftyMarkdownView
+        product: MarkdownLiveEditor
     info:
       path: Generated/macOS-Info.plist
       properties:
@@ -87,6 +89,10 @@ targets:
         CFBundleDisplayName: Mini Markdown Editor
         CFBundleShortVersionString: "0.1"
         CFBundleVersion: "1"
+        CFBundleIconName: AppIcon
+        # Its only use of encryption is the system's (HTTPS), which needs no
+        # export declaration.
+        ITSAppUsesNonExemptEncryption: false
         LSApplicationCategoryType: public.app-category.developer-tools
         NSPhotoLibraryAddUsageDescription:
           Save to Photos adds the picture you chose to your photo library.
@@ -95,6 +101,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.pilaski.MiniMarkdownEditor
+        # Without this it is the target's name, "(iOS)" and all.
+        PRODUCT_NAME: Mini Markdown Editor
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
         GENERATE_INFOPLIST_FILE: NO
@@ -112,6 +121,8 @@ targets:
         product: MarkdownCore
       - package: SwiftyMarkdownView
         product: MarkdownViewSwiftUI
+      - package: SwiftyMarkdownView
+        product: MarkdownLiveEditor
       - package: Runestone
         product: Runestone
       - package: TreeSitterLanguages
@@ -125,6 +136,10 @@ targets:
         CFBundleDisplayName: Mini Markdown
         CFBundleShortVersionString: "0.1"
         CFBundleVersion: "1"
+        CFBundleIconName: AppIcon
+        # Its only use of encryption is the system's (HTTPS), which needs no
+        # export declaration.
+        ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
         # A document browser app, editing files where they are.
         UISupportsDocumentBrowser: true
@@ -144,6 +159,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.pilaski.MiniMarkdownEditor
+        # Without this it is the target's name, "(iOS)" and all.
+        PRODUCT_NAME: Mini Markdown Editor
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
         GENERATE_INFOPLIST_FILE: NO

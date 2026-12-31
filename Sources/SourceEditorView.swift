@@ -4,8 +4,10 @@ import MarkdownViewSwiftUI
 
 /// The text as it is written: every `#`, every `*`, every line.
 ///
-/// Taken from SimpleMarkdownJournal (`JournalUI/Views/SourceEditorView.swift`)
-/// as it is, so that what is tested here is what the journal ships.
+/// Taken from SimpleMarkdownJournal (`JournalUI/Views/SourceEditorView.swift`),
+/// so that what is tested here is what the journal ships. Added are
+/// `fontScale`, for this app's text size, and `isEditing` where the journal asks
+/// Runestone's view for `isFirstResponder`, which it never is.
 ///
 /// Runestone on iPhone and iPad, where it gives syntax highlighting, line
 /// numbers and a text view built for code. It is UIKit through and through and
@@ -16,9 +18,16 @@ struct SourceEditorView: View {
 
     @Binding var text: String
 
-    /// Where to put the caret on opening, as a UTF-16 range into `text`: where
-    /// it was in the block editor, so switching views keeps your place.
-    var initialSelection: NSRange?
+    /// What the editor says about itself.
+    let handle: SourceEditorHandle
+
+    /// Where to put the caret on opening, as a UTF-16 offset into `text`: where
+    /// it was in the view before, so switching keeps your place. It takes the
+    /// keyboard.
+    var initialCaret: Int?
+
+    /// The line to open at without the keyboard, by a UTF-16 offset in it.
+    var initialAnchor: Int?
 
     /// Whether lines are numbered in a gutter. iPhone and iPad only.
     var showsLineNumbers = true
@@ -30,35 +39,60 @@ struct SourceEditorView: View {
     /// The text size, as a factor of the platform's usual one.
     var fontScale: CGFloat = 1
 
-    /// Told where the caret is whenever it moves, as a UTF-16 range, so that
-    /// switching back to the block editor can open the line that was being
-    /// worked on here.
-    var onSelectionChange: (NSRange) -> Void = { _ in }
+    /// See `EnvironmentValues.markdownFloatingBarHeight`.
+    @Environment(\.markdownFloatingBarHeight) private var floatingBarHeight
 
     var body: some View {
         #if canImport(Runestone) && os(iOS)
         RunestoneSourceEditor(
             text: $text,
-            initialSelection: initialSelection,
+            handle: handle,
+            initialCaret: initialCaret,
+            initialAnchor: initialAnchor,
             showsLineNumbers: showsLineNumbers,
             wrapsLines: wrapsLines,
             fontScale: fontScale,
-            onSelectionChange: onSelectionChange
+            floatingBarHeight: floatingBarHeight
         )
-        .ignoresSafeArea(.container, edges: .bottom)
+        // Under the bars above and below it, as every scroll view goes.
+        .ignoresSafeArea(.container, edges: .vertical)
         #elseif os(macOS)
         PlainSourceEditor(
             text: $text,
-            initialSelection: initialSelection,
+            handle: handle,
+            initialCaret: initialCaret,
+            initialAnchor: initialAnchor,
             wrapsLines: wrapsLines,
             fontScale: fontScale,
-            onSelectionChange: onSelectionChange
+            floatingBarHeight: floatingBarHeight
         )
+        .ignoresSafeArea(.container, edges: .vertical)
         #else
         TextEditor(text: $text)
             .font(.system(.body, design: .monospaced))
         #endif
     }
+}
+
+/// The source editor as the bars around it see it, and where it is for the view
+/// of the note that comes after it.
+@MainActor
+final class SourceEditorHandle: ObservableObject {
+
+    /// Whether the text has the keyboard. On iPhone and iPad, where the bars
+    /// depend on it.
+    @Published fileprivate(set) var isEditing = false
+
+    fileprivate var caretReader: (() -> Int?)?
+    fileprivate var anchorReader: (() -> Int?)?
+
+    /// The caret while the text has the keyboard, as a UTF-16 offset. Not one
+    /// the text was only loaded with: a glance at the source and back would open
+    /// the first paragraph as though it had been chosen.
+    var caret: Int? { caretReader?() }
+
+    /// The start of the line at the top of the view, as a UTF-16 offset.
+    var anchor: Int? { anchorReader?() }
 }
 
 /// The source editor's two switches, remembered across launches.
@@ -123,11 +157,13 @@ import TreeSitterMarkdownInlineRunestone
 private struct RunestoneSourceEditor: UIViewRepresentable {
 
     @Binding var text: String
-    var initialSelection: NSRange?
-    var showsLineNumbers: Bool
-    var wrapsLines: Bool
-    var fontScale: CGFloat
-    var onSelectionChange: (NSRange) -> Void
+    let handle: SourceEditorHandle
+    let initialCaret: Int?
+    let initialAnchor: Int?
+    let showsLineNumbers: Bool
+    let wrapsLines: Bool
+    let fontScale: CGFloat
+    let floatingBarHeight: CGFloat
 
     func makeUIView(context: Context) -> TextView {
         let view = TextView()
@@ -141,31 +177,58 @@ private struct RunestoneSourceEditor: UIViewRepresentable {
         view.smartQuotesType = .no
         view.smartDashesType = .no
         view.textContainerInset = UIEdgeInsets(top: 12, left: 4, bottom: 12, right: 12)
+        view.alwaysBounceVertical = true
+        // The keyboard follows a finger down, as in every text here: an
+        // iPhone's has no key to put it away.
+        view.keyboardDismissMode = .interactive
         view.setState(Self.state(for: text, scale: fontScale, provider: context.coordinator.languages))
         context.coordinator.lastPushed = text
         context.coordinator.fontScale = fontScale
         context.coordinator.watchTheApp(for: view)
         context.coordinator.autoscroller = SourceAutoscroller(textView: view)
+        handle.caretReader = { [weak view] in
+            // Not `isFirstResponder`: that is never the text view, but the input
+            // view inside it.
+            view.flatMap { $0.isEditing ? $0.selectedRange.location : nil }
+        }
+        handle.anchorReader = { [weak view] in view.flatMap(Self.topLine) }
 
-        if let initialSelection {
+        if initialCaret != nil || initialAnchor != nil {
             // After the layout pass, or the scroll has nothing to scroll to.
             DispatchQueue.main.async {
-                let length = (view.text as NSString).length
-                let location = min(initialSelection.location, length)
-                let range = NSRange(
-                    location: location,
-                    length: min(initialSelection.length, length - location)
-                )
-                view.selectedRange = range
-                view.scrollRangeToVisible(range)
-                view.becomeFirstResponder()
+                let end = NSRange(location: (view.text as NSString).length, length: 0)
+                if let initialCaret {
+                    let caret = NSRange(location: min(initialCaret, end.location), length: 0)
+                    view.selectedRange = caret
+                    view.scrollRangeToVisible(caret)
+                    view.becomeFirstResponder()
+                } else if let initialAnchor, initialAnchor > 0 {
+                    // Come to from below, a line stops at the top.
+                    view.scrollRangeToVisible(end)
+                    view.layoutIfNeeded()
+                    view.scrollRangeToVisible(NSRange(location: min(initialAnchor, end.location), length: 0))
+                }
             }
         }
         return view
     }
 
+    /// The start of the first line in view.
+    private static func topLine(of view: TextView) -> Int? {
+        guard let input = view.subviews.first(where: { $0 is UITextInput }),
+              let position = view.closestPosition(to: view.convert(
+                  CGPoint(x: view.contentOffset.x, y: view.scrolledTop + 8), to: input
+              ))
+        else { return nil }
+        return view.offset(from: view.beginningOfDocument, to: position)
+    }
+
     func updateUIView(_ view: TextView, context: Context) {
         context.coordinator.parent = self
+        if view.contentInset.bottom != floatingBarHeight {
+            view.contentInset.bottom = floatingBarHeight
+            view.verticalScrollIndicatorInsets.bottom = floatingBarHeight
+        }
         if view.showLineNumbers != showsLineNumbers { view.showLineNumbers = showsLineNumbers }
         if view.isLineWrappingEnabled != wrapsLines { view.isLineWrappingEnabled = wrapsLines }
         if context.coordinator.fontScale != fontScale {
@@ -173,8 +236,8 @@ private struct RunestoneSourceEditor: UIViewRepresentable {
             view.theme = MarkdownSourceTheme(scale: fontScale)
         }
 
-        // Only when the text changed from *outside* -- the file reverted,
-        // the document's own undo. Pushing back what the view
+        // Only when the text changed from *outside* -- the file
+        // reverted, the document's own undo. Pushing back what the view
         // itself just reported would reset the state on every keystroke, which
         // is the caret jumping to the start and the undo stack emptying.
         guard text != context.coordinator.lastPushed, text != view.text else { return }
@@ -228,15 +291,12 @@ private struct RunestoneSourceEditor: UIViewRepresentable {
             }
         }
 
-        nonisolated func textViewDidChangeSelection(_ textView: TextView) {
-            MainActor.assumeIsolated {
-                // Only a caret somebody is using. Loading the text moves the
-                // selection too, to the top, and reporting that would make a
-                // glance at the source and back open the first block as
-                // though it had been chosen.
-                guard textView.isFirstResponder else { return }
-                parent.onSelectionChange(textView.selectedRange)
-            }
+        nonisolated func textViewDidBeginEditing(_ textView: TextView) {
+            MainActor.assumeIsolated { parent.handle.isEditing = true }
+        }
+
+        nonisolated func textViewDidEndEditing(_ textView: TextView) {
+            MainActor.assumeIsolated { parent.handle.isEditing = false }
         }
 
         /// Takes the keyboard away from the text view while the app is not
@@ -258,7 +318,7 @@ private struct RunestoneSourceEditor: UIViewRepresentable {
                 forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self, let view = self.watched, view.isFirstResponder else { return }
+                    guard let self, let view = self.watched, view.isEditing else { return }
                     self.resigned = view
                     view.resignFirstResponder()
                 }
@@ -298,6 +358,11 @@ private struct RunestoneSourceEditor: UIViewRepresentable {
             languageName == "markdown_inline" ? inline : nil
         }
     }
+}
+
+private extension TextView {
+    /// Where the text in view begins, below whatever bar it runs under.
+    var scrolledTop: CGFloat { contentOffset.y + adjustedContentInset.top }
 }
 
 /// Scrolls the source while the caret or a selection's end is held near the
@@ -547,10 +612,12 @@ import AppKit
 private struct PlainSourceEditor: NSViewRepresentable {
 
     @Binding var text: String
-    var initialSelection: NSRange?
-    var wrapsLines: Bool
-    var fontScale: CGFloat
-    var onSelectionChange: (NSRange) -> Void
+    let handle: SourceEditorHandle
+    let initialCaret: Int?
+    let initialAnchor: Int?
+    let wrapsLines: Bool
+    let fontScale: CGFloat
+    let floatingBarHeight: CGFloat
 
     private var font: NSFont {
         .monospacedSystemFont(ofSize: NSFont.systemFontSize * fontScale, weight: .regular)
@@ -569,19 +636,32 @@ private struct PlainSourceEditor: NSViewRepresentable {
         view.textContainerInset = NSSize(width: 8, height: 12)
         view.string = text
         Self.apply(wrapping: wrapsLines, to: scroll, view)
+        scroll.additionalSafeAreaInsets.bottom = floatingBarHeight
         context.coordinator.lastPushed = text
+        handle.caretReader = { [weak view] in
+            view.flatMap { $0.window?.firstResponder === $0 ? $0.selectedRange().location : nil }
+        }
+        handle.anchorReader = { [weak scroll, weak view] in
+            guard let scroll, let view else { return nil }
+            return view.characterIndexForInsertion(at: NSPoint(
+                x: view.textContainerOrigin.x,
+                y: scroll.contentView.bounds.minY + scroll.contentInsets.top + 8
+            ))
+        }
 
-        if let initialSelection {
+        if initialCaret != nil || initialAnchor != nil {
             DispatchQueue.main.async {
-                let length = (view.string as NSString).length
-                let location = min(initialSelection.location, length)
-                let range = NSRange(
-                    location: location,
-                    length: min(initialSelection.length, length - location)
-                )
-                view.setSelectedRange(range)
-                view.scrollRangeToVisible(range)
-                view.window?.makeFirstResponder(view)
+                let end = NSRange(location: (view.string as NSString).length, length: 0)
+                if let initialCaret {
+                    let caret = NSRange(location: min(initialCaret, end.location), length: 0)
+                    view.setSelectedRange(caret)
+                    view.scrollRangeToVisible(caret)
+                    view.window?.makeFirstResponder(view)
+                } else if let initialAnchor, initialAnchor > 0 {
+                    // Come to from below, a line stops at the top.
+                    view.scrollRangeToVisible(end)
+                    view.scrollRangeToVisible(NSRange(location: min(initialAnchor, end.location), length: 0))
+                }
             }
         }
         return scroll
@@ -589,6 +669,9 @@ private struct PlainSourceEditor: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
+        if scroll.additionalSafeAreaInsets.bottom != floatingBarHeight {
+            scroll.additionalSafeAreaInsets.bottom = floatingBarHeight
+        }
         guard let view = scroll.documentView as? NSTextView else { return }
         Self.apply(wrapping: wrapsLines, to: scroll, view)
         if view.font != font { view.font = font }
@@ -628,14 +711,6 @@ private struct PlainSourceEditor: NSViewRepresentable {
             guard let view = notification.object as? NSTextView else { return }
             lastPushed = view.string
             parent.text = view.string
-        }
-
-        func textViewDidChangeSelection(_ notification: Notification) {
-            // As on iOS: only a caret somebody is using.
-            guard let view = notification.object as? NSTextView,
-                  view.window?.firstResponder === view
-            else { return }
-            parent.onSelectionChange(view.selectedRange())
         }
     }
 }

@@ -2,11 +2,48 @@ import Combine
 import SwiftUI
 import MarkdownCore
 import MarkdownViewSwiftUI
+import MarkdownLiveEditor
 
-/// One Markdown file, in the engine's formatted editor or as source.
+/// The ways to write a file here, as in the journal.
+enum EditorMode: String, CaseIterable, Identifiable {
+    /// The engine's Live editor: the whole file in one text view.
+    case live
+    /// The engine's block editor.
+    case blocks
+    case source
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .live: return "Live"
+        case .blocks: return "Blocks"
+        case .source: return "Source"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .live: return "square.and.pencil"
+        case .blocks: return "square.stack.3d.up"
+        case .source: return "chevron.left.forwardslash.chevron.right"
+        }
+    }
+}
+
+/// Where the Live editor's caret and page are. A class, so that following them
+/// draws nothing again.
+@MainActor
+private final class LivePlace {
+    /// In UTF-8 offsets.
+    var caret: Range<Int>?
+    var distance: CGFloat?
+}
+
+/// One Markdown file, in the Live editor, the block editor or as source.
 ///
 /// The engine's `MarkdownDocumentModel` holds the text while the file is open;
-/// both views work on that one model, so switching between them has no second
+/// all three work on that one model, so switching between them has no second
 /// copy to reconcile. The file follows the model, a moment behind (see
 /// `pushToFile`), and the model follows the file when it changes underneath --
 /// a revert, or the document's own undo.
@@ -18,20 +55,28 @@ struct EditorScreen: View {
 
     @StateObject private var model: MarkdownDocumentModel
 
-    @State private var isShowingSource = false
+    @State private var mode = EditorMode.live
+    /// The caret the next view opens with, the keyboard up: a UTF-8 offset.
+    @State private var openingCaret: Int?
+    /// The Live and the source editor as the toolbar sees them. In plain state,
+    /// so that what they report on every keystroke does not redraw the file.
+    @State private var live = LiveEditorHandle()
+    @State private var source = SourceEditorHandle()
+    @State private var livePlace = LivePlace()
     @State private var isShowingSettings = false
 
     @AppStorage(SourceEditorSettings.showsLineNumbersKey) private var showsLineNumbers = true
     @AppStorage(SourceEditorSettings.wrapsLinesKey) private var wrapsLines = true
-    /// On top of the system's text size, for both views.
+    /// On top of the system's text size, for every view.
     @AppStorage("textScale") private var textScale = 1.0
-    /// Where the source opens its caret: where the block editor's was.
-    @State private var sourceOpening: NSRange?
-    /// Where the source's caret is, so going back to editing opens that line.
-    @State private var sourceSelection: NSRange?
+    /// How much Markdown the Live editor shows around the cursor.
+    @AppStorage("live.reveal") private var liveReveal = LiveSyntaxReveal.block.rawValue
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
     init(file: Binding<MarkdownFile>, fileURL: URL?) {
         _file = file
@@ -41,18 +86,25 @@ struct EditorScreen: View {
 
     var body: some View {
         content
-            // The formatted editor: the block being edited drawn styled, its
+            // In the block editor: the block being edited drawn styled, its
             // syntax hidden.
             .environment(\.markdownLiveEditing, true)
             .environment(\.markdownTextScale, textScale)
             .environment(\.markdownImageResolver, imageResolver)
+            // For the Format and Insert menus in the menu bar (Mac, iPad).
+            .focusedSceneObject(mode == .live ? live : nil)
             .toolbar {
+                if mode == .live {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        LiveControls(live: live, showsFormat: isWide)
+                    }
+                }
                 // Not `.principal`: on iPhone that is the document's title,
                 // whose menu (rename, move, ...) a picker there would sit on.
                 ToolbarItemGroup(placement: .primaryAction) {
                     shareButton
                     settingsButton
-                    sourceButton
+                    modePicker
                 }
             }
             #if os(iOS)
@@ -78,35 +130,71 @@ struct EditorScreen: View {
 
     @ViewBuilder
     private var content: some View {
-        if isShowingSource {
-            SourceEditorView(
-                text: Binding(
-                    get: { model.text },
-                    set: { _ = model.setText($0) }
-                ),
-                initialSelection: sourceOpening,
-                showsLineNumbers: showsLineNumbers,
-                wrapsLines: wrapsLines,
-                fontScale: textScale,
-                onSelectionChange: { sourceSelection = $0 }
+        switch mode {
+        case .live:
+            MarkdownLiveEditor(
+                text: text,
+                theme: model.baseTheme,
+                syntaxReveal: LiveSyntaxReveal(rawValue: liveReveal) ?? .block,
+                pictures: { [resolver = imageResolver] source in
+                    guard let url = resolver.url(source) else { return nil }
+                    return try? Data(contentsOf: url)
+                },
+                initialSelection: openingCaret.map { $0 ..< $0 },
+                onSelectionChange: { [livePlace] in livePlace.caret = $0 },
+                handle: live,
+                onLinkTap: { url in follow(url) },
+                initialScrollOffset: model.viewOffset,
+                initialAnchor: model.viewAnchor,
+                onScrollChange: { [livePlace] in livePlace.distance = $0 }
             )
-        } else {
+        case .blocks:
             MarkdownEditorView(model, onLinkTap: { url in follow(url) }) { actions in
                 MarkdownToolbar(actions)
             }
+        case .source:
+            SourceEditorView(
+                text: text,
+                handle: source,
+                initialCaret: openingCaret.map { SourceOffsets.utf16(fromUTF8: $0, in: model.text) },
+                initialAnchor: model.viewAnchor.map { SourceOffsets.utf16(fromUTF8: $0, in: model.text) },
+                showsLineNumbers: showsLineNumbers,
+                wrapsLines: wrapsLines,
+                fontScale: textScale
+            )
         }
     }
 
-    private var sourceButton: some View {
-        Button {
-            toggleSource()
+    /// The one text all three write to.
+    private var text: Binding<String> {
+        Binding(
+            get: { model.text },
+            set: { _ = model.setText($0) }
+        )
+    }
+
+    /// Whether the toolbar has room for the formatting. An iPhone has it on the
+    /// keyboard's bar.
+    private var isWide: Bool {
+        #if os(iOS)
+        return horizontalSizeClass == .regular
+        #else
+        return true
+        #endif
+    }
+
+    private var modePicker: some View {
+        Menu {
+            Picker("Editor", selection: Binding(get: { mode }, set: { show($0) })) {
+                ForEach(EditorMode.allCases) { mode in
+                    Label(mode.title, systemImage: mode.symbol).tag(mode)
+                }
+            }
+            .pickerStyle(.inline)
         } label: {
-            Label(
-                isShowingSource ? "Formatted" : "Source",
-                systemImage: isShowingSource ? "doc.richtext" : "chevron.left.forwardslash.chevron.right"
-            )
+            Label(mode.title, systemImage: mode.symbol)
         }
-        .help(isShowingSource ? "Show the formatted editor" : "Show the Markdown source")
+        .help("Live editor, block editor or Markdown source")
     }
 
     /// The text as it is now -- not as last saved -- as a `.md` file.
@@ -129,12 +217,13 @@ struct EditorScreen: View {
         } label: {
             Label("Settings", systemImage: "textformat.size")
         }
-        .help("Text size and source options")
+        .help("Text size and editor options")
         .popover(isPresented: $isShowingSettings) {
             SettingsView(
                 showsLineNumbers: $showsLineNumbers,
                 wrapsLines: $wrapsLines,
-                textScale: $textScale
+                textScale: $textScale,
+                liveReveal: $liveReveal
             )
             .presentationCompactAdaptation(.popover)
         }
@@ -142,24 +231,35 @@ struct EditorScreen: View {
 
     // MARK: - Switching
 
-    /// Carries the caret between the formatted editor and the source,
-    /// converted between the engine's UTF-8 offsets and the text view's
-    /// UTF-16 ones.
-    private func toggleSource() {
-        let text = model.text
-        if isShowingSource {
-            if let caret = sourceSelection {
-                model.requestEditing(atOffset: SourceOffsets.utf8(fromUTF16: caret.location, in: text))
-            }
-        } else {
-            sourceOpening = model.editingCaret.map { caret in
-                NSRange(location: SourceOffsets.utf16(fromUTF8: caret, in: text), length: 0)
-            }
-            sourceSelection = sourceOpening
+    /// Shows the file another way, at the same place: with the caret on the same
+    /// character where it was being typed in, and otherwise with the same
+    /// paragraph at the top. As the journal's `DocumentEditorView.show(_:)`.
+    private func show(_ next: EditorMode) {
+        guard next != mode else { return }
+        let caret = caretInUse
+        switch mode {
+        case .live:
+            model.viewAnchor = live.anchor
+            model.viewOffset = livePlace.distance
+        case .source:
+            model.viewAnchor = source.anchor.map { SourceOffsets.utf8(fromUTF16: $0, in: model.text) }
+        case .blocks:
             // Anything half-typed in a block goes into the text first.
             model.endEditing()
         }
-        isShowingSource.toggle()
+        openingCaret = caret
+        if next == .blocks, let caret { model.requestEditing(atOffset: caret) }
+        mode = next
+    }
+
+    /// Where the file is being typed in, as a UTF-8 offset; nil while it is only
+    /// being looked at.
+    private var caretInUse: Int? {
+        switch mode {
+        case .live: return live.isEditing ? livePlace.caret?.lowerBound : nil
+        case .blocks: return model.editingCaret
+        case .source: return source.caret.map { SourceOffsets.utf8(fromUTF16: $0, in: model.text) }
+        }
     }
 
     // MARK: - The file
@@ -189,11 +289,41 @@ struct EditorScreen: View {
     }
 }
 
-/// Text size and the source view's switches.
+/// What the Live editor can do where its caret is, for the window's toolbar.
+private struct LiveControls: View {
+    @ObservedObject var live: LiveEditorHandle
+    let showsFormat: Bool
+
+    var body: some View {
+        #if os(iOS)
+        Button { live.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
+            .disabled(!live.canUndo)
+        Button { live.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
+            .disabled(!live.canRedo)
+        #endif
+        if showsFormat {
+            Menu {
+                LiveMenuItems(.format, handle: live)
+            } label: {
+                Label("Format", systemImage: "textformat")
+            }
+            .help("Format the text where the cursor is")
+            Menu {
+                LiveMenuItems(.insert, handle: live)
+            } label: {
+                Label("Insert", systemImage: "plus")
+            }
+            .help("Insert where the cursor is")
+        }
+    }
+}
+
+/// Text size, and the Live and the source editor's switches.
 private struct SettingsView: View {
     @Binding var showsLineNumbers: Bool
     @Binding var wrapsLines: Bool
     @Binding var textScale: Double
+    @Binding var liveReveal: LiveSyntaxReveal.RawValue
 
     private static let scales = [0.7, 0.8, 0.9, 1.0, 1.1, 1.25, 1.4, 1.6, 1.8, 2.0]
 
@@ -222,6 +352,11 @@ private struct SettingsView: View {
                 .disabled(textScale >= Self.scales.last!)
             }
             .buttonStyle(.bordered)
+            Divider()
+            Picker("Show Markdown", selection: $liveReveal) {
+                Text("Whole Paragraph").tag(LiveSyntaxReveal.block.rawValue)
+                Text("At the Cursor").tag(LiveSyntaxReveal.caret.rawValue)
+            }
             Divider()
             #if os(iOS)
             Toggle("Line Numbers", isOn: $showsLineNumbers)
